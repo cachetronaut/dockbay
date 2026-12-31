@@ -7,6 +7,7 @@ from typing import cast
 
 import pytest
 from psycopg import AsyncConnection, sql
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from dockbay import PostgresStoreDriverOptions, create_postgres_driver
@@ -62,6 +63,26 @@ def test_postgres_driver_upserts_scans_and_admits_one_cas_winner() -> None:
                 )
             )
             assert len([result for result in results if result]) == 1
+
+            async with await AsyncConnection.connect(POSTGRES_URL) as conn:
+                relation = sql.Identifier(table)
+                cursor = await conn.execute(
+                    sql.SQL("SELECT key, value FROM {table}").format(table=relation)
+                )
+                assert await cursor.fetchall() == [(None, None)] * 3
+                await conn.execute(
+                    sql.SQL("INSERT INTO {table} VALUES (%s, %s, %s, %s, %s)").format(
+                        table=relation
+                    ),
+                    (
+                        "events",
+                        '{"runId":"run_1","seq":3}',
+                        Jsonb({"runId": "run_1", "seq": 3}),
+                        Jsonb({"seq": 3}),
+                        Jsonb({"seq": 3}),
+                    ),
+                )
+            assert await scan() == [{"seq": 1}, {"seq": 2}, {"seq": 3}]
         finally:
             async with await AsyncConnection.connect(POSTGRES_URL) as conn:
                 await conn.execute(

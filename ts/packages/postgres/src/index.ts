@@ -7,6 +7,8 @@ export interface PostgresStoreDriverOptions {
 }
 
 const DEFAULT_TABLE = "store_driver_rows";
+// The key is read back from key_json and the value from row, so neither is stored again.
+const STORED_ELSEWHERE = "'null'::jsonb";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export class PostgresStoreDriver implements StoreDriver {
@@ -79,9 +81,10 @@ class PostgresTransaction implements Transaction {
     const keyJson = keyOf(key);
     await this.client.query(
       `INSERT INTO ${quoteIdent(this.table)} (table_name, key_json, key, row, value)
-       VALUES ($1, $2, $3::jsonb, $4::jsonb, $4::jsonb)
-       ON CONFLICT (table_name, key_json) DO UPDATE SET key = EXCLUDED.key, row = EXCLUDED.row`,
-      [table, keyJson, JSON.stringify(key), JSON.stringify(row)],
+       VALUES ($1, $2, ${STORED_ELSEWHERE}, $3::jsonb, ${STORED_ELSEWHERE})
+       ON CONFLICT (table_name, key_json) DO UPDATE SET
+       key = EXCLUDED.key, row = EXCLUDED.row, value = EXCLUDED.value`,
+      [table, keyJson, JSON.stringify(row)],
     );
   }
 
@@ -96,11 +99,14 @@ class PostgresTransaction implements Transaction {
 
   async *scan(table: string, prefix: Row, opts: ScanOptions = {}): AsyncIterable<Row> {
     const result = await this.client.query(
-      `SELECT key, row FROM ${quoteIdent(this.table)} WHERE table_name = $1`,
+      `SELECT key_json, row FROM ${quoteIdent(this.table)} WHERE table_name = $1`,
       [table],
     );
     const rows = result.rows
-      .map((entry: QueryResultRow) => ({ key: entry.key as Row, row: entry.row as Row }))
+      .map((entry: QueryResultRow) => ({
+        key: JSON.parse(entry.key_json as string) as Row,
+        row: entry.row as Row,
+      }))
       .filter((entry) => matchesPrefix(entry.key, prefix))
       .sort((left, right) => compareRows(left.key, right.key));
     let emitted = 0;
@@ -125,14 +131,15 @@ class PostgresTransaction implements Transaction {
     if (expect === undefined) {
       const result = await this.client.query(
         `INSERT INTO ${quoteIdent(this.table)} (table_name, key_json, key, row, value)
-         VALUES ($1, $2, $3::jsonb, $4::jsonb, $4::jsonb)
+         VALUES ($1, $2, ${STORED_ELSEWHERE}, $3::jsonb, ${STORED_ELSEWHERE})
          ON CONFLICT (table_name, key_json) DO NOTHING`,
-        [table, keyJson, JSON.stringify(key), JSON.stringify(nextRow)],
+        [table, keyJson, JSON.stringify(nextRow)],
       );
       return result.rowCount === 1;
     }
     const result = await this.client.query(
-      `UPDATE ${quoteIdent(this.table)} SET row = $3::jsonb, value = $3::jsonb
+      `UPDATE ${quoteIdent(this.table)} SET
+       key = ${STORED_ELSEWHERE}, row = $3::jsonb, value = ${STORED_ELSEWHERE}
        WHERE table_name = $1 AND key_json = $2 AND row = $4::jsonb`,
       [table, keyJson, JSON.stringify(nextRow), JSON.stringify(expect)],
     );

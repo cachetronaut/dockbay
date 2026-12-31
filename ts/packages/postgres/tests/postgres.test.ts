@@ -47,5 +47,23 @@ describe.skipIf(POSTGRES_URL === undefined)("PostgresStoreDriver", () => {
       ),
     );
     expect(results.filter(Boolean)).toHaveLength(1);
+
+    const stored = await pool.query(`SELECT key, value FROM "${table}"`);
+    expect(stored.rows).toEqual(Array.from({ length: 3 }, () => ({ key: null, value: null })));
+    await pool.query(
+      `INSERT INTO "${table}" VALUES
+       ('events', '{"runId":"run_1","seq":3}', '{"runId":"run_1","seq":3}', '{"seq":3}', '{"seq":3}')`,
+    );
+    const later: unknown[] = [];
+    await driver.transaction(async (txn) => {
+      for await (const row of txn.scan(
+        "events",
+        { runId: "run_1" },
+        { after: { runId: "run_1", seq: 2 } },
+      )) {
+        later.push(row);
+      }
+    });
+    expect(later).toEqual([{ seq: 3 }]);
   });
 });

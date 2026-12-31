@@ -254,12 +254,10 @@ def create_sqlite_driver(
     return SQLiteStoreDriver(path, options)
 
 
-# Never valid JSON, so it cannot be mistaken for a stored value.
+# Never valid JSON, so none can be mistaken for a key or value stored by an earlier version.
+_SAME_AS_KEY = "="
 _SAME_AS_ROW = "="
-
-
-def _encode_value(row_json: str, value_json: str) -> str:
-    return _SAME_AS_ROW if value_json == row_json else value_json
+_WRAPPED_IN_ROW = "."
 
 
 class _SQLiteTransaction:
@@ -278,7 +276,7 @@ class _SQLiteTransaction:
             " key_json_data = excluded.key_json_data,"
             " row_data = excluded.row_data,"
             " value_data = excluded.value_data",
-            (table, key_json, canonicalize(key), row_json, _SAME_AS_ROW),
+            (table, key_json, _SAME_AS_KEY, row_json, _SAME_AS_ROW),
         )
 
     async def get(self, table: str, key: Row) -> Row | None:
@@ -294,13 +292,13 @@ class _SQLiteTransaction:
     ) -> AsyncIterator[Row]:
         options = opts or ScanOptions()
         cursor = self._conn.execute(
-            f"SELECT key_json_data, row_data FROM {self._quoted_table}"
+            f"SELECT key_json, row_data FROM {self._quoted_table}"
             " WHERE table_name = ? ORDER BY key_json",
             (table,),
         )
         emitted = 0
-        for key_json_data, row_data in cursor.fetchall():
-            entry_key = json.loads(key_json_data)
+        for key_json, row_data in cursor.fetchall():
+            entry_key = json.loads(key_json)
             if not matches_prefix(entry_key, prefix):
                 continue
             if options.after is not None and compare_rows(entry_key, options.after) <= 0:
@@ -314,21 +312,33 @@ class _SQLiteTransaction:
         key_json = key_of(key)
         row = next_value if isinstance(next_value, dict) else {"value": next_value}
         row_json = canonicalize(row)
-        value_json = _encode_value(row_json, canonicalize(next_value))
+        value_data = _SAME_AS_ROW if row is next_value else _WRAPPED_IN_ROW
         if expect is None:
             cursor = self._conn.execute(
                 f"INSERT OR IGNORE INTO {self._quoted_table}"
                 " (table_name, key_json, key_json_data, row_data, value_data)"
                 " VALUES (?, ?, ?, ?, ?)",
-                (table, key_json, canonicalize(key), row_json, value_json),
+                (table, key_json, _SAME_AS_KEY, row_json, value_data),
             )
             return cursor.rowcount == 1
         expect_json = canonicalize(expect)
         cursor = self._conn.execute(
-            f"UPDATE {self._quoted_table} SET row_data = ?, value_data = ?"
+            f"UPDATE {self._quoted_table} SET key_json_data = ?, row_data = ?, value_data = ?"
             " WHERE table_name = ? AND key_json = ?"
-            " AND (value_data = ? OR (value_data = ? AND row_data = ?))",
-            (row_json, value_json, table, key_json, expect_json, _SAME_AS_ROW, expect_json),
+            " AND (value_data = ? OR (value_data = ? AND row_data = ?)"
+            " OR (value_data = ? AND row_data = ?))",
+            (
+                _SAME_AS_KEY,
+                row_json,
+                value_data,
+                table,
+                key_json,
+                expect_json,
+                _SAME_AS_ROW,
+                expect_json,
+                _WRAPPED_IN_ROW,
+                canonicalize({"value": expect}),
+            ),
         )
         return cursor.rowcount == 1
 

@@ -37,7 +37,7 @@ describe("SQLite store driver", () => {
         Object.fromEntries(
           (transaction.readTable("store_driver_rows") ?? []).map((entry) => [
             entry.key_json,
-            [entry.row_data, entry.value_data],
+            [entry.key_json_data, entry.row_data, entry.value_data],
           ]),
         ),
       );
@@ -49,14 +49,15 @@ describe("SQLite store driver", () => {
         transaction.compareAndApply("state", { id: "undefined" }, undefined, undefined);
       });
       expect(stored()).toEqual({
-        '{"id":"row"}': ['{"count":1}', "="],
-        '{"id":"cas"}': ['{"count":1}', "="],
-        '{"id":"scalar"}': ['{"value":5}', "5"],
-        '{"id":"undefined"}': ["{}", ""],
+        '{"id":"row"}': ["=", '{"count":1}', "="],
+        '{"id":"cas"}': ["=", '{"count":1}', "="],
+        '{"id":"scalar"}': ["=", '{"value":5}', "."],
+        '{"id":"undefined"}': ["=", "{}", ""],
       });
       database.exec(
         `INSERT INTO store_driver_rows VALUES
-         ('state', '{"id":"old"}', '{"id":"old"}', '{"count":1}', '{"count":1}')`,
+         ('state', '{"id":"old"}', '{"id":"old"}', '{"count":1}', '{"count":1}'),
+         ('state', '{"id":"plain"}', '{"id":"plain"}', '{"value":5}', '5')`,
       );
       driver.transactionSync((transaction) => {
         for (const id of ["row", "cas", "old"]) {
@@ -71,9 +72,37 @@ describe("SQLite store driver", () => {
         expect(transaction.compareAndApply("state", scalar, { value: 5 }, { n: 0 })).toBe(false);
         expect(transaction.compareAndApply("state", scalar, 5, { value: 5 })).toBe(true);
         expect(transaction.compareAndApply("state", scalar, { value: 5 }, 6)).toBe(true);
+        expect(transaction.scan("state", { id: "plain" })).toEqual([{ value: 5 }]);
+        expect(transaction.compareAndApply("state", { id: "plain" }, ".", 6)).toBe(false);
+        expect(transaction.compareAndApply("state", { id: "plain" }, 5, 6)).toBe(true);
       });
-      expect(stored()['{"id":"old"}']).toEqual(['{"count":2}', "="]);
-      expect(stored()['{"id":"scalar"}']).toEqual(['{"value":6}', "6"]);
+      expect(stored()['{"id":"old"}']).toEqual(["=", '{"count":2}', "="]);
+      expect(stored()['{"id":"scalar"}']).toEqual(["=", '{"value":6}', "."]);
+    } finally {
+      await driver.close();
+      database.close();
+    }
+  });
+
+  it("never repeats a key or payload", async () => {
+    const database = await openDatabase();
+    const driver = createSQLiteDriver(database);
+    try {
+      const stored = driver.transactionSync((transaction) => {
+        transaction.upsert("state", { id: "key-one" }, { text: "payload-one" });
+        transaction.upsert("state", { id: "key-one" }, { text: "payload-two" });
+        transaction.compareAndApply("state", { id: "key-two" }, undefined, {
+          text: "payload-three",
+        });
+        transaction.compareAndApply("state", { id: "key-three" }, undefined, "payload-four");
+        transaction.compareAndApply("state", { id: "key-four" }, undefined, "payload-old");
+        transaction.compareAndApply("state", { id: "key-four" }, "payload-old", "payload-five");
+        return JSON.stringify(transaction.readTable("store_driver_rows"));
+      });
+      for (const name of ["one", "two", "three", "four"])
+        expect(stored.split(`key-${name}`)).toHaveLength(2);
+      for (const name of ["two", "three", "four", "five"])
+        expect(stored.split(`payload-${name}`)).toHaveLength(2);
     } finally {
       await driver.close();
       database.close();
