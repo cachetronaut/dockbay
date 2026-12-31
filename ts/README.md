@@ -69,6 +69,11 @@ and null values read back as `{ value: next }` and compare against the raw value
 JSON encoding omits undefined object properties; a top-level undefined CAS value
 uses an empty `value_data` marker and reads back as `{}`.
 
+A value equal to its row is stored once: `value_data` holds the marker `=` instead of
+a second copy. Tables written by earlier versions keep working and shrink as their rows
+are rewritten. Earlier versions can read rows that carry the marker, but their
+`compareAndApply` never matches them, so upgrade every writer of a shared file together.
+
 ### Synchronous transactions
 
 For an already-open synchronous SQLite connection, `transactionSync` returns the
