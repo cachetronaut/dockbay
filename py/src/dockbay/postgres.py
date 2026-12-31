@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -17,6 +18,9 @@ from .core import (
     key_of,
     matches_prefix,
 )
+
+# The key is read back from key_json and the value from row, so neither is stored again.
+_STORED_ELSEWHERE = Jsonb(None)
 
 
 @dataclass(frozen=True)
@@ -83,9 +87,11 @@ class _PostgresTransaction:
             "INSERT INTO {table} (table_name, key_json, key, row, value) "
             "VALUES (%s, %s, %s, %s, %s) "
             "ON CONFLICT (table_name, key_json) DO UPDATE SET "
-            "key = EXCLUDED.key, row = EXCLUDED.row"
+            "key = EXCLUDED.key, row = EXCLUDED.row, value = EXCLUDED.value"
         ).format(table=self._table_sql)
-        await self._conn.execute(statement, (table, key_json, Jsonb(key), Jsonb(row), Jsonb(row)))
+        await self._conn.execute(
+            statement, (table, key_json, _STORED_ELSEWHERE, Jsonb(row), _STORED_ELSEWHERE)
+        )
 
     async def get(self, table: str, key: Row) -> Row | None:
         statement = sql.SQL(
@@ -99,14 +105,16 @@ class _PostgresTransaction:
         self, table: str, prefix: Row, opts: ScanOptions | None = None
     ) -> AsyncIterator[Row]:
         options = opts or ScanOptions()
-        statement = sql.SQL("SELECT key, row FROM {table} WHERE table_name = %s").format(
+        statement = sql.SQL("SELECT key_json, row FROM {table} WHERE table_name = %s").format(
             table=self._table_sql
         )
         cursor = await self._conn.execute(statement, (table,))
         rows = sorted(
             [
                 {"key": key, "row": row}
-                for key, row in await cursor.fetchall()
+                for key, row in [
+                    (json.loads(key_json), row) for key_json, row in await cursor.fetchall()
+                ]
                 if matches_prefix(key, prefix)
             ],
             key=lambda entry: key_of(entry["key"]),
@@ -129,14 +137,15 @@ class _PostgresTransaction:
                 "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (table_name, key_json) DO NOTHING"
             ).format(table=self._table_sql)
             cursor = await self._conn.execute(
-                statement, (table, key_json, Jsonb(key), Jsonb(row), Jsonb(row))
+                statement, (table, key_json, _STORED_ELSEWHERE, Jsonb(row), _STORED_ELSEWHERE)
             )
             return cursor.rowcount == 1
         statement = sql.SQL(
-            "UPDATE {table} SET row = %s, value = %s "
+            "UPDATE {table} SET key = %s, row = %s, value = %s "
             "WHERE table_name = %s AND key_json = %s AND row = %s"
         ).format(table=self._table_sql)
         cursor = await self._conn.execute(
-            statement, (Jsonb(row), Jsonb(row), table, key_json, Jsonb(expect))
+            statement,
+            (_STORED_ELSEWHERE, Jsonb(row), _STORED_ELSEWHERE, table, key_json, Jsonb(expect)),
         )
         return cursor.rowcount == 1

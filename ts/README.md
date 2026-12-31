@@ -69,10 +69,12 @@ and null values read back as `{ value: next }` and compare against the raw value
 JSON encoding omits undefined object properties; a top-level undefined CAS value
 uses an empty `value_data` marker and reads back as `{}`.
 
-A value equal to its row is stored once: `value_data` holds the marker `=` instead of
-a second copy. Tables written by earlier versions keep working and shrink as their rows
-are rewritten. Earlier versions can read rows that carry the marker, but their
-`compareAndApply` never matches them, so upgrade every writer of a shared file together.
+Each key and value is stored once. `key_json` holds the key and `row_data` holds the
+row; `key_json_data` holds the marker `=`, and `value_data` holds `=` when the value is
+the row or `.` when the row wraps it as `{ value: next }`. Tables written by earlier
+versions keep working and shrink as their rows are rewritten. Earlier versions cannot
+scan rows that carry the markers, so upgrade every reader and writer of a shared table
+together.
 
 ### Synchronous transactions
 

@@ -37,8 +37,10 @@ const RESERVED = new Set(
    TRIGGER UNBOUNDED UNION UNIQUE UPDATE USING VACUUM VALUES VIEW VIRTUAL WHEN WHERE WINDOW
    WITH WITHOUT`.split(/\s+/),
 );
-// Never valid JSON, so it cannot be mistaken for a stored value.
+// Never valid JSON, so none can be mistaken for a key or value stored by an earlier version.
+const SAME_AS_KEY = "=";
 const SAME_AS_ROW = "=";
+const WRAPPED_IN_ROW = ".";
 let savepointId = 0;
 
 export class SQLiteStoreDriver implements StoreDriver {
@@ -254,7 +256,7 @@ class SQLiteRows implements SQLiteSyncTransaction {
        value_data = excluded.value_data`,
       table,
       keyJson,
-      keyJson,
+      SAME_AS_KEY,
       canonicalize(row),
       SAME_AS_ROW,
     );
@@ -273,9 +275,9 @@ class SQLiteRows implements SQLiteSyncTransaction {
   scan(table: string, prefix: Row, opts: ScanOptions = {}): Row[] {
     this.ensureActive();
     const entries = this.connection
-      .all(`SELECT key_json_data, row_data FROM ${this.table} WHERE table_name = ?`, table)
+      .all(`SELECT key_json, row_data FROM ${this.table} WHERE table_name = ?`, table)
       .map((entry) => ({
-        key: decodeRow(entry, "key_json_data"),
+        key: decodeRow(entry, "key_json"),
         row: decodeRow(entry, "row_data"),
       }))
       .filter((entry) => matchesPrefix(entry.key, prefix))
@@ -301,10 +303,9 @@ class SQLiteRows implements SQLiteSyncTransaction {
         ? (next as Row)
         : { value: next };
     const keyJson = keyOf(key);
-    // An empty value encodes undefined, which JSON cannot represent.
-    const nextJson = next === undefined ? "" : canonicalize(next);
     const rowJson = canonicalize(row);
-    const valueJson = nextJson === rowJson ? SAME_AS_ROW : nextJson;
+    // An empty value encodes undefined, which JSON cannot represent.
+    const valueData = next === undefined ? "" : row === next ? SAME_AS_ROW : WRAPPED_IN_ROW;
     if (expect === undefined) {
       return (
         this.connection.run(
@@ -312,25 +313,29 @@ class SQLiteRows implements SQLiteSyncTransaction {
            VALUES (?, ?, ?, ?, ?) ON CONFLICT (table_name, key_json) DO NOTHING`,
           table,
           keyJson,
-          keyJson,
+          SAME_AS_KEY,
           rowJson,
-          valueJson,
+          valueData,
         ) === 1
       );
     }
     const expectJson = canonicalize(expect);
     return (
       this.connection.run(
-        `UPDATE ${this.table} SET row_data = ?, value_data = ?
+        `UPDATE ${this.table} SET key_json_data = ?, row_data = ?, value_data = ?
          WHERE table_name = ? AND key_json = ?
-         AND (value_data = ? OR (value_data = ? AND row_data = ?))`,
+         AND (value_data = ? OR (value_data = ? AND row_data = ?)
+         OR (value_data = ? AND row_data = ?))`,
+        SAME_AS_KEY,
         rowJson,
-        valueJson,
+        valueData,
         table,
         keyJson,
         expectJson,
         SAME_AS_ROW,
         expectJson,
+        WRAPPED_IN_ROW,
+        canonicalize({ value: expect }),
       ) === 1
     );
   }
