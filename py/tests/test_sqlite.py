@@ -208,6 +208,73 @@ async def _assert_sqlite_driver_compare_and_apply_after_get_round_trip() -> None
             await driver.close()
 
 
+def test_sqlite_driver_stores_equal_values_once_and_accepts_earlier_rows() -> None:
+    asyncio.run(_assert_sqlite_driver_stores_equal_values_once_and_accepts_earlier_rows())
+
+
+async def _assert_sqlite_driver_stores_equal_values_once_and_accepts_earlier_rows() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test.db"
+        driver = create_sqlite_driver(db_path)
+
+        def stored() -> dict[str, tuple[str, str]]:
+            conn = sqlite3.connect(db_path)
+            try:
+                return {
+                    key: (row, value)
+                    for key, row, value in conn.execute(
+                        "SELECT key_json, row_data, value_data FROM store_driver_rows"
+                    )
+                }
+            finally:
+                conn.close()
+
+        try:
+
+            async def write(txn) -> None:
+                await txn.upsert("state", {"id": "row"}, {"count": 1})
+                assert await txn.compare_and_apply("state", {"id": "cas"}, None, {"count": 1})
+                assert await txn.compare_and_apply("state", {"id": "scalar"}, None, 5)
+
+            await driver.transaction(write)
+            assert stored() == {
+                '{"id":"row"}': ('{"count":1}', "="),
+                '{"id":"cas"}': ('{"count":1}', "="),
+                '{"id":"scalar"}': ('{"value":5}', "5"),
+            }
+
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "INSERT INTO store_driver_rows VALUES (?, ?, ?, ?, ?)",
+                ("state", '{"id":"old"}', '{"id":"old"}', '{"count":1}', '{"count":1}'),
+            )
+            conn.commit()
+            conn.close()
+
+            async def replace(txn) -> None:
+                for name in ("row", "cas", "old"):
+                    key = {"id": name}
+                    assert await txn.get("state", key) == {"count": 1}
+                    assert not await txn.compare_and_apply("state", key, {"count": 0}, {"n": 0})
+                    assert not await txn.compare_and_apply("state", key, "=", {"n": 0})
+                    assert await txn.compare_and_apply("state", key, {"count": 1}, {"count": 2})
+                assert not await txn.compare_and_apply(
+                    "state", {"id": "scalar"}, {"value": 5}, {"n": 0}
+                )
+                assert await txn.compare_and_apply("state", {"id": "scalar"}, 5, {"value": 5})
+                assert await txn.compare_and_apply("state", {"id": "scalar"}, {"value": 5}, 6)
+
+            await driver.transaction(replace)
+            assert stored() == {
+                '{"id":"row"}': ('{"count":2}', "="),
+                '{"id":"cas"}': ('{"count":2}', "="),
+                '{"id":"old"}': ('{"count":2}', "="),
+                '{"id":"scalar"}': ('{"value":6}', "6"),
+            }
+        finally:
+            await driver.close()
+
+
 def test_sqlite_driver_persists_across_reopen() -> None:
     asyncio.run(_assert_sqlite_driver_persists_across_reopen())
 

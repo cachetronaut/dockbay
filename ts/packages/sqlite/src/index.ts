@@ -37,6 +37,8 @@ const RESERVED = new Set(
    TRIGGER UNBOUNDED UNION UNIQUE UPDATE USING VACUUM VALUES VIEW VIRTUAL WHEN WHERE WINDOW
    WITH WITHOUT`.split(/\s+/),
 );
+// Never valid JSON, so it cannot be mistaken for a stored value.
+const SAME_AS_ROW = "=";
 let savepointId = 0;
 
 export class SQLiteStoreDriver implements StoreDriver {
@@ -244,7 +246,6 @@ class SQLiteRows implements SQLiteSyncTransaction {
   upsert(table: string, key: Row, row: Row): void {
     this.ensureActive();
     const keyJson = keyOf(key);
-    const rowJson = canonicalize(row);
     this.connection.run(
       `INSERT INTO ${this.table} (table_name, key_json, key_json_data, row_data, value_data)
        VALUES (?, ?, ?, ?, ?)
@@ -254,8 +255,8 @@ class SQLiteRows implements SQLiteSyncTransaction {
       table,
       keyJson,
       keyJson,
-      rowJson,
-      rowJson,
+      canonicalize(row),
+      SAME_AS_ROW,
     );
   }
 
@@ -301,7 +302,9 @@ class SQLiteRows implements SQLiteSyncTransaction {
         : { value: next };
     const keyJson = keyOf(key);
     // An empty value encodes undefined, which JSON cannot represent.
-    const valueJson = next === undefined ? "" : canonicalize(next);
+    const nextJson = next === undefined ? "" : canonicalize(next);
+    const rowJson = canonicalize(row);
+    const valueJson = nextJson === rowJson ? SAME_AS_ROW : nextJson;
     if (expect === undefined) {
       return (
         this.connection.run(
@@ -310,20 +313,24 @@ class SQLiteRows implements SQLiteSyncTransaction {
           table,
           keyJson,
           keyJson,
-          canonicalize(row),
+          rowJson,
           valueJson,
         ) === 1
       );
     }
+    const expectJson = canonicalize(expect);
     return (
       this.connection.run(
         `UPDATE ${this.table} SET row_data = ?, value_data = ?
-         WHERE table_name = ? AND key_json = ? AND value_data = ?`,
-        canonicalize(row),
+         WHERE table_name = ? AND key_json = ?
+         AND (value_data = ? OR (value_data = ? AND row_data = ?))`,
+        rowJson,
         valueJson,
         table,
         keyJson,
-        canonicalize(expect),
+        expectJson,
+        SAME_AS_ROW,
+        expectJson,
       ) === 1
     );
   }

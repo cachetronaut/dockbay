@@ -9,6 +9,7 @@ keywords: [changelog, releases, sqlite, typescript, python]
 
 ## Unreleased
 
+- Changed the SQLite drivers to store a value once when it equals its row. Existing tables keep working; upgrade every writer of a shared file together, because `compare_and_apply` in earlier versions does not match rows written this way.
 - Added SQLite store driver (`SQLiteStoreDriver`) for the Python package.
 - Consolidated TypeScript and Python implementations into one primitive repository.
 

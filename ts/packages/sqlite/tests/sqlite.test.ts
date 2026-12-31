@@ -29,6 +29,57 @@ async function openDatabase(path = ":memory:"): Promise<SQLiteDatabase> {
 }
 
 describe("SQLite store driver", () => {
+  it("stores equal values once and accepts rows written by earlier versions", async () => {
+    const database = await openDatabase();
+    const driver = createSQLiteDriver(database);
+    const stored = () =>
+      driver.transactionSync((transaction) =>
+        Object.fromEntries(
+          (transaction.readTable("store_driver_rows") ?? []).map((entry) => [
+            entry.key_json,
+            [entry.row_data, entry.value_data],
+          ]),
+        ),
+      );
+    try {
+      driver.transactionSync((transaction) => {
+        transaction.upsert("state", { id: "row" }, { count: 1 });
+        transaction.compareAndApply("state", { id: "cas" }, undefined, { count: 1 });
+        transaction.compareAndApply("state", { id: "scalar" }, undefined, 5);
+        transaction.compareAndApply("state", { id: "undefined" }, undefined, undefined);
+      });
+      expect(stored()).toEqual({
+        '{"id":"row"}': ['{"count":1}', "="],
+        '{"id":"cas"}': ['{"count":1}', "="],
+        '{"id":"scalar"}': ['{"value":5}', "5"],
+        '{"id":"undefined"}': ["{}", ""],
+      });
+      database.exec(
+        `INSERT INTO store_driver_rows VALUES
+         ('state', '{"id":"old"}', '{"id":"old"}', '{"count":1}', '{"count":1}')`,
+      );
+      driver.transactionSync((transaction) => {
+        for (const id of ["row", "cas", "old"]) {
+          expect(transaction.get("state", { id })).toEqual({ count: 1 });
+          expect(transaction.compareAndApply("state", { id }, { count: 0 }, { n: 0 })).toBe(false);
+          expect(transaction.compareAndApply("state", { id }, "=", { n: 0 })).toBe(false);
+          expect(transaction.compareAndApply("state", { id }, { count: 1 }, { count: 2 })).toBe(
+            true,
+          );
+        }
+        const scalar = { id: "scalar" };
+        expect(transaction.compareAndApply("state", scalar, { value: 5 }, { n: 0 })).toBe(false);
+        expect(transaction.compareAndApply("state", scalar, 5, { value: 5 })).toBe(true);
+        expect(transaction.compareAndApply("state", scalar, { value: 5 }, 6)).toBe(true);
+      });
+      expect(stored()['{"id":"old"}']).toEqual(['{"count":2}', "="]);
+      expect(stored()['{"id":"scalar"}']).toEqual(['{"value":6}', "6"]);
+    } finally {
+      await driver.close();
+      database.close();
+    }
+  });
+
   it("runs synchronous row operations and migration reads on a supplied connection", async () => {
     const database = await openDatabase();
     const driver = createSQLiteDriver(database);
